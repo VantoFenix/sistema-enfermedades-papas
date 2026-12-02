@@ -38,12 +38,14 @@ ENV/
 env.bak/
 venv.bak/
 
-# Data and Models
-# Excluir las imágenes y modelos, pero dejar el README de data/
+# Data, Models and MLflow Tracking
+# Excluir las imágenes, modelos y tracking local, pero dejar los README
 data/*
 !data/README.md
 models/*
 !models/README.md
+mlruns/
+mlflow.db
 *.csv
 *.dat
 *.out
