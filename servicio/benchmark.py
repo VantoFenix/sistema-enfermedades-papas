@@ -2,9 +2,10 @@ import os
 import sys
 import json
 import time
-import glob
+from io import BytesIO
 import requests
 import numpy as np
+from PIL import Image
 
 DETECT_URL = os.getenv("DETECT_URL", "http://localhost:8000/detect")
 HEALTH_URL = os.getenv("HEALTH_URL", "http://localhost:8000/health")
@@ -17,21 +18,11 @@ project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 
 def seleccionar_imagenes_prueba() -> dict:
     """
-    Selecciona imágenes reales del conjunto de test para 1, 3 y 6 papas:
-    - 1 papa: data/detector_otsu/test/images/ (o data/Potato_Particionado/test/)
-    - 3 y 6 papas: data/detector/test/images/ usando ground_truth_clases.json
+    Selecciona imágenes de test para 1, 3 y 6 papas usando sus anotaciones.
+    Como el dataset compuesto contiene de 2 a 8 papas, el caso unitario usa
+    temporalmente el recorte de una caja ground-truth de una imagen de test.
     """
     casos = {}
-
-    # Caso 1 papa
-    otsu_imgs = sorted(glob.glob(os.path.join(project_root, 'data', 'detector_otsu', 'test', 'images', '*.jpg')))
-    if not otsu_imgs:
-        otsu_imgs = sorted(glob.glob(os.path.join(project_root, 'data', 'Potato_Particionado', 'test', '**', '*.jpg'), recursive=True))
-    if not otsu_imgs:
-        raise FileNotFoundError("No se encontró imagen de prueba para el caso de 1 papa.")
-    casos[1] = otsu_imgs[0]
-
-    # Casos 3 y 6 papas desde data/detector/test/
     det_test_dir = os.path.join(project_root, 'data', 'detector', 'test')
     gt_path = os.path.join(det_test_dir, 'ground_truth_clases.json')
     if not os.path.exists(gt_path):
@@ -40,13 +31,23 @@ def seleccionar_imagenes_prueba() -> dict:
     with open(gt_path, 'r', encoding='utf-8') as f:
         gt = json.load(f)
 
+    img_dir = os.path.join(det_test_dir, 'images')
+    for img_name in sorted(gt):
+        annotations = gt[img_name]
+        candidata = os.path.join(img_dir, img_name)
+        if annotations and os.path.exists(candidata):
+            casos[1] = {"path": candidata, "bbox": annotations[0]["bbox"]}
+            break
+    if 1 not in casos:
+        raise FileNotFoundError("No se encontró caja ground-truth para crear el caso de 1 papa.")
+
     for objetivo in (3, 6):
         encontrada = None
         for img_name in sorted(gt.keys()):
             if len(gt[img_name]) == objetivo:
-                candidata = os.path.join(det_test_dir, 'images', img_name)
+                candidata = os.path.join(img_dir, img_name)
                 if os.path.exists(candidata):
-                    encontrada = candidata
+                    encontrada = {"path": candidata}
                     break
         if not encontrada:
             raise FileNotFoundError(f"No se encontró imagen con exactamente {objetivo} papas en {gt_path}.")
@@ -55,12 +56,18 @@ def seleccionar_imagenes_prueba() -> dict:
     return casos
 
 
-def ejecutar_benchmark_caso(session: requests.Session, n_papas: int, img_path: str) -> dict:
+def ejecutar_benchmark_caso(session: requests.Session, n_papas: int, caso: dict) -> dict:
     """Ejecuta 10 llamadas de calentamiento y 150 llamadas medidas contra POST /detect."""
-    with open(img_path, 'rb') as f:
-        img_bytes = f.read()
-
+    img_path = caso["path"]
     filename = os.path.basename(img_path)
+    with Image.open(img_path) as image:
+        image = image.convert("RGB")
+        if n_papas == 1:
+            image = image.crop(tuple(caso["bbox"]))
+            filename = f"{os.path.splitext(filename)[0]}_1_papa.jpg"
+        image_buffer = BytesIO()
+        image.save(image_buffer, format="JPEG")
+        img_bytes = image_buffer.getvalue()
 
     # Warm-up (10 llamadas)
     for _ in range(N_WARMUP):
@@ -75,17 +82,19 @@ def ejecutar_benchmark_caso(session: requests.Session, n_papas: int, img_path: s
         t0 = time.perf_counter()
         r = session.post(DETECT_URL, files={"file": (filename, img_bytes, "image/jpeg")}, timeout=15)
         t1 = time.perf_counter()
-        if r.status_code == 200:
-            latencias_ms.append((t1 - t0) * 1000.0)
-            ultima_resp = r.json()
+        if r.status_code != 200:
+            raise RuntimeError(f"Error en medición ({n_papas} papas): {r.status_code} {r.text}")
+        latencias_ms.append((t1 - t0) * 1000.0)
+        ultima_resp = r.json()
 
-    if not latencias_ms:
-        raise RuntimeError(f"Ninguna llamada exitosa para el caso de {n_papas} papas.")
+    if len(latencias_ms) != N_CALLS:
+        raise RuntimeError(f"Se esperaban {N_CALLS} mediciones para {n_papas} papas; se obtuvieron {len(latencias_ms)}.")
 
     arr = np.array(latencias_ms, dtype=np.float64)
     return {
         "papas_escena": n_papas,
         "imagen": os.path.relpath(img_path, project_root),
+        "bbox_recorte": caso.get("bbox"),
         "exitosas": len(latencias_ms),
         "total": N_CALLS,
         "min_ms": round(float(np.min(arr)), 2),
@@ -118,9 +127,9 @@ def main():
 
     resultados = []
     for n_papas in (1, 3, 6):
-        img_path = casos[n_papas]
-        print(f"\n-> Evaluando {n_papas} papa(s) [{os.path.basename(img_path)}] ({N_WARMUP} warm-up + {N_CALLS} calls)...")
-        res = ejecutar_benchmark_caso(session, n_papas, img_path)
+        caso = casos[n_papas]
+        print(f"\n-> Evaluando {n_papas} papa(s) [{os.path.basename(caso['path'])}] ({N_WARMUP} warm-up + {N_CALLS} calls)...")
+        res = ejecutar_benchmark_caso(session, n_papas, caso)
         resultados.append(res)
         print(
             f"   Exitosas: {res['exitosas']}/{res['total']} | "

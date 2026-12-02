@@ -1,5 +1,6 @@
 import os
 import sys
+import math
 import argparse
 import mlflow
 import mlflow.pyfunc
@@ -34,7 +35,7 @@ def main():
         sys.exit(1)
 
     # Regla de calidad obligatoria
-    if args.map50 < 0.90:
+    if not math.isfinite(args.map50) or args.map50 < 0.90:
         print(f"[RECHAZADO] mAP50={args.map50:.4f} es menor al umbral mínimo requerido (0.90). No se registra el modelo.")
         sys.exit(1)
 

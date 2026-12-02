@@ -42,8 +42,8 @@ El núcleo predictivo utiliza una red neuronal convolucional profunda **ResNet18
 
 ### Fase 3: Despliegue, Inferencia y Streaming MLOps (Completado)
 * [x] **Pipeline de Streaming Distribuido:** Inferencia en micro-lotes con Spark Structured Streaming, conector Kafka y Pandas UDF vectorizada (`src/pipeline_streaming.py`, `pipeline/streaming_job.py`).
-* [x] **API REST Productiva:** Microservicio FastAPI con endpoints `/health` y `/predict`, carga Singleton del modelo en memoria (`servicio/main.py`).
-* [x] **Benchmarking de Latencia:** Script de evaluación empírica con 150 llamadas HTTP consecutivas, validando percentil 95 (P95 < 150 ms) (`servicio/benchmark.py`).
+* [x] **API REST Productiva:** Microservicio FastAPI con endpoints `/health`, `/predict` y `/detect`, carga Singleton de modelos en memoria (`servicio/main.py`).
+* [x] **Benchmarking de Latencia:** Script con 10 warm-up y 150 llamadas medidas a `POST /detect` para 1, 3 y 6 papas (`servicio/benchmark.py`).
 * [x] **Contenerización Docker:** Imagen optimizada basada en `python:3.11-slim` con PyTorch CPU, sin sobrepeso de dependencias y con `HEALTHCHECK` (`Dockerfile`).
 
 ---
@@ -237,3 +237,43 @@ spark-submit \
 * **Tópico de entrada (Kafka):** `raw-video-stream`
 * **Tópico de salida (Alertas de eyección):** `alertas-eyeccion`
 * **Checkpoints:** `pipeline/checkpoints_kafka/`
+* **Validación H2 de 3 minutos (usa Spark/Kafka si el broker responde):**
+  ```bash
+  python pipeline/validar_h2_3min.py --duration 180 --fps 5 --batch-interval 2 --belt-speed 0.5
+  ```
+
+### 10. Detector YOLO11n, API y cámara
+
+Regenerar los datasets YOLO:
+
+```bash
+python src/datos/cajas_otsu.py
+python src/datos/componer_multipapa.py
+```
+
+Entrenar YOLO11n, copiar el mejor checkpoint y registrarlo (usa el mAP50 real de validación; el registro exige al menos 0.90):
+
+```bash
+yolo detect train model=models/yolo11n.pt data=data/detector/data.yaml epochs=100 imgsz=640 name=hotpotato_yolo11n
+python -c "from shutil import copy2; copy2('runs/detect/hotpotato_yolo11n/weights/best.pt', 'models/detector_papa.pt')"
+python src/registrar_detector_mlflow.py --weights models/detector_papa.pt --map50 0.90
+```
+
+Reemplaza `0.90` por el mAP50 medido; si es menor, el registro se rechaza. Inicia la API y prueba salud, clasificación y detección:
+
+```bash
+uvicorn servicio.main:app --host 0.0.0.0 --port 8000
+curl http://localhost:8000/health
+curl -X POST http://localhost:8000/predict -F "file=@data/detector/test/images/test_0001.jpg"
+curl -X POST http://localhost:8000/detect -F "file=@data/detector/test/images/test_0001.jpg"
+python servicio/benchmark.py
+```
+
+El benchmark genera temporalmente un recorte de una caja anotada para el caso de 1 papa, ya que las imágenes compuestas de test contienen entre 2 y 8.
+
+Con Kafka disponible en `localhost:9092`, ejecutar Spark Structured Streaming y la inferencia de cámara:
+
+```bash
+spark-submit --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0 --master local[*] pipeline/streaming_job.py
+python src/inferencia_camara.py --source 0
+```
