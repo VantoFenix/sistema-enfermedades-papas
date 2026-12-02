@@ -1,135 +1,144 @@
 import os
 import sys
+import json
 import time
 import glob
 import requests
 import numpy as np
 
-# Configuración del endpoint y del benchmark
-API_URL = os.getenv("API_URL", "http://localhost:8000/predict")
+DETECT_URL = os.getenv("DETECT_URL", "http://localhost:8000/detect")
 HEALTH_URL = os.getenv("HEALTH_URL", "http://localhost:8000/health")
 N_WARMUP = 10
 N_CALLS = 150
 LATENCY_THRESHOLD_MS = 150.0
 
 project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-test_dir = os.path.join(project_root, 'data', 'Potato_Particionado', 'test')
 
-def find_sample_image(search_dir: str) -> str:
-    """Busca automáticamente la primera imagen .jpg, .jpeg o .png disponible."""
-    extensions = ("*.jpg", "*.jpeg", "*.png", "*.JPG", "*.JPEG", "*.PNG")
-    for ext in extensions:
-        matches = glob.glob(os.path.join(search_dir, "**", ext), recursive=True)
-        if matches:
-            return matches[0]
-            
-    # Fallback en caso de que la ruta de test difiera
-    fallback_dir = os.path.join(project_root, "data")
-    for ext in extensions:
-        matches = glob.glob(os.path.join(fallback_dir, "**", ext), recursive=True)
-        if matches:
-            return matches[0]
-            
-    raise FileNotFoundError(f"No se encontró ninguna imagen de prueba en {search_dir} ni en data/.")
+
+def seleccionar_imagenes_prueba() -> dict:
+    """
+    Selecciona imágenes reales del conjunto de test para 1, 3 y 6 papas:
+    - 1 papa: data/detector_otsu/test/images/ (o data/Potato_Particionado/test/)
+    - 3 y 6 papas: data/detector/test/images/ usando ground_truth_clases.json
+    """
+    casos = {}
+
+    # Caso 1 papa
+    otsu_imgs = sorted(glob.glob(os.path.join(project_root, 'data', 'detector_otsu', 'test', 'images', '*.jpg')))
+    if not otsu_imgs:
+        otsu_imgs = sorted(glob.glob(os.path.join(project_root, 'data', 'Potato_Particionado', 'test', '**', '*.jpg'), recursive=True))
+    if not otsu_imgs:
+        raise FileNotFoundError("No se encontró imagen de prueba para el caso de 1 papa.")
+    casos[1] = otsu_imgs[0]
+
+    # Casos 3 y 6 papas desde data/detector/test/
+    det_test_dir = os.path.join(project_root, 'data', 'detector', 'test')
+    gt_path = os.path.join(det_test_dir, 'ground_truth_clases.json')
+    if not os.path.exists(gt_path):
+        raise FileNotFoundError(f"No se encontró {gt_path}.")
+
+    with open(gt_path, 'r', encoding='utf-8') as f:
+        gt = json.load(f)
+
+    for objetivo in (3, 6):
+        encontrada = None
+        for img_name in sorted(gt.keys()):
+            if len(gt[img_name]) == objetivo:
+                candidata = os.path.join(det_test_dir, 'images', img_name)
+                if os.path.exists(candidata):
+                    encontrada = candidata
+                    break
+        if not encontrada:
+            raise FileNotFoundError(f"No se encontró imagen con exactamente {objetivo} papas en {gt_path}.")
+        casos[objetivo] = encontrada
+
+    return casos
+
+
+def ejecutar_benchmark_caso(session: requests.Session, n_papas: int, img_path: str) -> dict:
+    """Ejecuta 10 llamadas de calentamiento y 150 llamadas medidas contra POST /detect."""
+    with open(img_path, 'rb') as f:
+        img_bytes = f.read()
+
+    filename = os.path.basename(img_path)
+
+    # Warm-up (10 llamadas)
+    for _ in range(N_WARMUP):
+        r = session.post(DETECT_URL, files={"file": (filename, img_bytes, "image/jpeg")}, timeout=15)
+        if r.status_code != 200:
+            raise RuntimeError(f"Error en warm-up ({n_papas} papas): {r.status_code} {r.text}")
+
+    # Medición (150 llamadas)
+    latencias_ms = []
+    ultima_resp = None
+    for _ in range(N_CALLS):
+        t0 = time.perf_counter()
+        r = session.post(DETECT_URL, files={"file": (filename, img_bytes, "image/jpeg")}, timeout=15)
+        t1 = time.perf_counter()
+        if r.status_code == 200:
+            latencias_ms.append((t1 - t0) * 1000.0)
+            ultima_resp = r.json()
+
+    if not latencias_ms:
+        raise RuntimeError(f"Ninguna llamada exitosa para el caso de {n_papas} papas.")
+
+    arr = np.array(latencias_ms, dtype=np.float64)
+    return {
+        "papas_escena": n_papas,
+        "imagen": os.path.relpath(img_path, project_root),
+        "exitosas": len(latencias_ms),
+        "total": N_CALLS,
+        "min_ms": round(float(np.min(arr)), 2),
+        "mean_ms": round(float(np.mean(arr)), 2),
+        "p50_ms": round(float(np.median(arr)), 2),
+        "p95_ms": round(float(np.percentile(arr, 95)), 2),
+        "p99_ms": round(float(np.percentile(arr, 99)), 2),
+        "max_ms": round(float(np.max(arr)), 2),
+        "detecciones_api": len(ultima_resp) if isinstance(ultima_resp, list) else 0,
+        "cumple_sla_150ms": bool(np.percentile(arr, 95) < LATENCY_THRESHOLD_MS),
+    }
+
 
 def main():
-    print("=" * 65)
-    print("🔬 BENCHMARK DE LATENCIA REAL DE INFERENCIA - HOTPOTATO API")
-    print("=" * 65)
-    
-    # 1. Localizar imagen real de prueba
+    print("=" * 72)
+    print("BENCHMARK DE LATENCIA POST /detect — HOTPOTATO (1, 3 y 6 PAPAS)")
+    print("=" * 72)
+
+    casos = seleccionar_imagenes_prueba()
+
+    session = requests.Session()
     try:
-        sample_image_path = find_sample_image(test_dir)
-        print(f"[OK] Imagen de prueba localizada:")
-        print(f"     -> {sample_image_path}")
-    except FileNotFoundError as e:
-        print(f"[ERROR] {e}")
+        health = session.get(HEALTH_URL, timeout=5)
+        health.raise_for_status()
+        health_json = health.json()
+        print(f"[OK] API saludable: {health_json}")
+    except Exception as e:
+        print(f"[ERROR] No se pudo conectar a {HEALTH_URL}: {e}")
         sys.exit(1)
 
-    # 2. Verificar disponibilidad del servicio
-    print(f"\n[INFO] Verificando conexión con el servicio en {HEALTH_URL}...")
-    try:
-        health_resp = requests.get(HEALTH_URL, timeout=5)
-        if health_resp.status_code == 200:
-            print(f"[OK] Servicio activo y saludable: {health_resp.json()}")
-        else:
-            print(f"[WARN] Healthcheck respondió con código {health_resp.status_code}: {health_resp.text}")
-    except requests.exceptions.RequestException as e:
-        print(f"[ERROR] No se pudo conectar con el servicio: {e}")
-        print("Asegúrate de que la API esté corriendo: uvicorn servicio.main:app --port 8000")
-        sys.exit(1)
+    resultados = []
+    for n_papas in (1, 3, 6):
+        img_path = casos[n_papas]
+        print(f"\n-> Evaluando {n_papas} papa(s) [{os.path.basename(img_path)}] ({N_WARMUP} warm-up + {N_CALLS} calls)...")
+        res = ejecutar_benchmark_caso(session, n_papas, img_path)
+        resultados.append(res)
+        print(
+            f"   Exitosas: {res['exitosas']}/{res['total']} | "
+            f"Min: {res['min_ms']:.2f} ms | Mean: {res['mean_ms']:.2f} ms | "
+            f"P50: {res['p50_ms']:.2f} ms | P95: {res['p95_ms']:.2f} ms | P99: {res['p99_ms']:.2f} ms | "
+            f"Detecciones API: {res['detecciones_api']}"
+        )
 
-    # 3. Fase de Warm-up
-    print(f"\n[INFO] Ejecutando {N_WARMUP} llamadas de calentamiento (warm-up)...")
-    with open(sample_image_path, "rb") as img_file:
-        img_bytes = img_file.read()
+    logs_dir = os.path.join(project_root, 'logs')
+    os.makedirs(logs_dir, exist_ok=True)
+    out_path = os.path.join(logs_dir, 'benchmark_detect.json')
+    with open(out_path, 'w', encoding='utf-8') as f:
+        json.dump({"health": health_json, "resultados": resultados}, f, indent=2, ensure_ascii=False)
 
-    for i in range(1, N_WARMUP + 1):
-        files = {"file": ("sample.jpg", img_bytes, "image/jpeg")}
-        resp = requests.post(API_URL, files=files)
-        if resp.status_code != 200:
-            print(f"  [WARN] Falló llamada warm-up {i}: {resp.status_code} - {resp.text}")
-    print("[OK] Warm-up finalizado exitosamente.")
+    print("\n" + "=" * 72)
+    print(f"[OK] Resultados guardados en: {out_path}")
+    print("=" * 72)
 
-    # 4. Fase de Medición Consecutiva (150 llamadas)
-    print(f"\n[INFO] Ejecutando {N_CALLS} llamadas consecutivas a {API_URL}...")
-    latencias_ms = []
-    exitosas = 0
-    ultima_respuesta = None
-
-    for i in range(1, N_CALLS + 1):
-        files = {"file": ("sample.jpg", img_bytes, "image/jpeg")}
-        t_start = time.perf_counter()
-        resp = requests.post(API_URL, files=files)
-        t_end = time.perf_counter()
-        
-        if resp.status_code == 200:
-            latency = (t_end - t_start) * 1000.0
-            latencias_ms.append(latency)
-            exitosas += 1
-            ultima_respuesta = resp.json()
-        else:
-            print(f"  [WARN] Error en llamada {i}: {resp.status_code} - {resp.text}")
-            
-        if i % 30 == 0 or i == N_CALLS:
-            print(f"  Progreso: {i}/{N_CALLS} solicitudes completadas...")
-
-    if exitosas == 0:
-        print("\n[ERROR] Ninguna solicitud fue procesada exitosamente.")
-        sys.exit(1)
-
-    # 5. Cálculo Estadístico
-    latencias = np.array(latencias_ms)
-    lat_min = np.min(latencias)
-    lat_max = np.max(latencias)
-    lat_mean = np.mean(latencias)
-    lat_median = np.median(latencias)
-    lat_p95 = np.percentile(latencias, 95)
-    lat_p99 = np.percentile(latencias, 99)
-    cumple_umbral = lat_p95 < LATENCY_THRESHOLD_MS
-
-    # 6. Reporte Final
-    print("\n" + "=" * 65)
-    print("📊 RESULTADOS DEL BENCHMARK DE LATENCIA")
-    print("=" * 65)
-    print(f" Total de llamadas exitosas:  {exitosas}/{N_CALLS} ({exitosas/N_CALLS*100:.1f}%)")
-    print(f" Latencia Mínima:             {lat_min:.2f} ms")
-    print(f" Latencia Máxima:             {lat_max:.2f} ms")
-    print(f" Latencia Promedio:           {lat_mean:.2f} ms")
-    print(f" Latencia Mediana (P50):      {lat_median:.2f} ms")
-    print(f" Latencia Percentil 95 (P95): {lat_p95:.2f} ms")
-    print(f" Latencia Percentil 99 (P99): {lat_p99:.2f} ms")
-    print("-" * 65)
-    print(f" Umbral de SLA Requerido:     < {LATENCY_THRESHOLD_MS:.1f} ms")
-    if cumple_umbral:
-        print(f" ✅ ESTADO: CUMPLE EL SLA (P95 de {lat_p95:.2f} ms < {LATENCY_THRESHOLD_MS:.1f} ms)")
-    else:
-        print(f" ❌ ESTADO: NO CUMPLE EL SLA (P95 de {lat_p95:.2f} ms >= {LATENCY_THRESHOLD_MS:.1f} ms)")
-    print("=" * 65)
-    
-    if ultima_respuesta:
-        print("\nEjemplo de respuesta obtenida del endpoint /predict:")
-        print(ultima_respuesta)
 
 if __name__ == "__main__":
     main()

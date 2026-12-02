@@ -46,6 +46,11 @@ models/*
 !models/README.md
 mlruns/
 mlflow.db
+logs/
+output/
+pipeline/checkpoints_kafka/
+pipeline/checkpoints_parquet/
+yolo11n.pt
 *.csv
 *.dat
 *.out

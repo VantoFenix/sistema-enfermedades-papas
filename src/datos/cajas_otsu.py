@@ -13,19 +13,19 @@ def set_seed(seed: int = 42) -> None:
     np.random.seed(seed)
 
 
-def calcular_bbox_otsu(img_bgr: np.ndarray, min_area: float = 0.05, max_area: float = 0.98):
+def obtener_mascara_y_bbox_otsu(img_bgr: np.ndarray, min_area: float = 0.05, max_area: float = 0.98):
     """
     Aplica segmentación por umbral de Otsu (siguiendo 02_preprocesamiento_senales.ipynb),
-    obtiene el contorno externo más grande y calcula la bounding box normalizada YOLO (cx, cy, w, h).
+    obtiene el contorno externo más grande y retorna la máscara binaria limpia del tubérculo,
+    la caja en píxeles (x, y, w, h) y la bounding box normalizada YOLO (cx, cy, w, h).
 
     Retorna:
-        (bbox_yolo, area_ratio, motivo_descarte)
-        donde bbox_yolo es (cx, cy, w, h) o None si la imagen fue descartada.
+        (bbox_yolo, mascara_objeto, rect_xywh, area_ratio, motivo_descarte)
     """
     img_h, img_w = img_bgr.shape[:2]
     total_area = float(img_w * img_h)
     if total_area <= 0:
-        return None, 0.0, "dimensiones_invalidas"
+        return None, None, None, 0.0, "dimensiones_invalidas"
 
     # 1. Conversión a escala de grises y umbralización Otsu invertida
     img_gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
@@ -42,7 +42,7 @@ def calcular_bbox_otsu(img_bgr: np.ndarray, min_area: float = 0.05, max_area: fl
     # 4. Contorno externo más grande
     contornos, _ = cv2.findContours(mascara, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contornos:
-        return None, 0.0, "sin_contornos"
+        return None, None, None, 0.0, "sin_contornos"
 
     contorno_principal = max(contornos, key=cv2.contourArea)
     x, y, w, h = cv2.boundingRect(contorno_principal)
@@ -50,9 +50,13 @@ def calcular_bbox_otsu(img_bgr: np.ndarray, min_area: float = 0.05, max_area: fl
 
     # 5. Filtro de calidad automático para fallos de Otsu (ej. pulpa clara sobre fondo blanco)
     if bbox_area_ratio < min_area:
-        return None, bbox_area_ratio, f"area_menor_min ({bbox_area_ratio:.4f} < {min_area})"
+        return None, None, None, bbox_area_ratio, f"area_menor_min ({bbox_area_ratio:.4f} < {min_area})"
     if bbox_area_ratio > max_area:
-        return None, bbox_area_ratio, f"area_mayor_max ({bbox_area_ratio:.4f} > {max_area})"
+        return None, None, None, bbox_area_ratio, f"area_mayor_max ({bbox_area_ratio:.4f} > {max_area})"
+
+    # Máscara limpia rellenando únicamente el contorno principal para evitar artefactos externos
+    mascara_objeto = np.zeros((img_h, img_w), dtype=np.uint8)
+    cv2.drawContours(mascara_objeto, [contorno_principal], -1, 255, thickness=cv2.FILLED)
 
     # 6. Normalización YOLO: (cx, cy, w, h) en [0, 1]
     cx = min(max((x + w / 2.0) / img_w, 0.0), 1.0)
@@ -60,7 +64,20 @@ def calcular_bbox_otsu(img_bgr: np.ndarray, min_area: float = 0.05, max_area: fl
     nw = min(max(w / float(img_w), 0.0), 1.0)
     nh = min(max(h / float(img_h), 0.0), 1.0)
 
-    return (cx, cy, nw, nh), bbox_area_ratio, None
+    return (cx, cy, nw, nh), mascara_objeto, (x, y, w, h), bbox_area_ratio, None
+
+
+def calcular_bbox_otsu(img_bgr: np.ndarray, min_area: float = 0.05, max_area: float = 0.98):
+    """
+    Calcula la bounding box normalizada YOLO (cx, cy, w, h) mediante segmentación Otsu.
+
+    Retorna:
+        (bbox_yolo, area_ratio, motivo_descarte)
+    """
+    bbox_yolo, _, _, area_ratio, motivo = obtener_mascara_y_bbox_otsu(
+        img_bgr, min_area=min_area, max_area=max_area
+    )
+    return bbox_yolo, area_ratio, motivo
 
 
 def procesar_splits(origen: str, destino: str, seed: int = 42, min_area: float = 0.05, max_area: float = 0.98) -> dict:

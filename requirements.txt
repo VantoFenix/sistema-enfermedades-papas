@@ -25,5 +25,9 @@ matplotlib==3.11.2
 seaborn==0.13.2
 tqdm==4.70.1
 
-# Gestión del Ciclo de Vida y Experimentos
+# Gestión del Ciclo de Vida, Tracking y Pipeline en Vivo
 mlflow==3.18.0
+pyspark==4.3.0
+kafka-python==3.0.13
+pyttsx3==2.99
+lap==0.5.14
