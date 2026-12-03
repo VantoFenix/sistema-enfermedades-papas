@@ -473,7 +473,6 @@ button:focus-visible {
 .video-frame {
   position: relative;
   width: 100%;
-  max-height: min(62vh, 640px);
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -509,19 +508,10 @@ button:focus-visible {
   height: 6px;
 }
 
-.camera-image-well {
-  min-height: 300px;
-}
-
 .camera-actions {
   display: flex;
   gap: 9px;
   margin-top: 14px;
-}
-
-.camera-actions .primary-button {
-  flex: 1;
-  margin-top: 0;
 }
 
 .camera-actions .secondary-button {

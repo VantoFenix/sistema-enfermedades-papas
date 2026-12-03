@@ -50,6 +50,17 @@ function drawDetections(canvas, imageWidth, imageHeight, detections) {
   });
 }
 
+function isValidDetections(payload) {
+  return Array.isArray(payload) && payload.every((item) =>
+    Array.isArray(item?.caja)
+    && item.caja.length === 4
+    && item.caja.every(Number.isFinite)
+    && typeof item.clase === 'string'
+    && Number.isFinite(item.confianza)
+    && Object.prototype.hasOwnProperty.call(ACTIONS, item.accion),
+  );
+}
+
 function ImageWithDetections({ src, detections, alt }) {
   const imageRef = useRef(null);
   const canvasRef = useRef(null);
@@ -103,7 +114,6 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('image');
   const [selectedFile, setSelectedFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
-  const [cameraPreviewUrl, setCameraPreviewUrl] = useState(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [detections, setDetections] = useState([]);
   const [hasAnalysis, setHasAnalysis] = useState(false);
@@ -115,7 +125,10 @@ export default function App() {
 
   const fileInputRef = useRef(null);
   const videoRef = useRef(null);
+  const videoCanvasRef = useRef(null);
   const streamRef = useRef(null);
+  const isStreamingRef = useRef(false);
+  const inferenceAbortRef = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -144,24 +157,97 @@ export default function App() {
   }, [previewUrl]);
 
   useEffect(() => {
-    if (cameraPreviewUrl) return () => URL.revokeObjectURL(cameraPreviewUrl);
-  }, [cameraPreviewUrl]);
-
-  useEffect(() => {
     const video = videoRef.current;
     if (!cameraActive || activeTab !== 'camera' || !video || !streamRef.current) return undefined;
 
+    let cancelled = false;
+    isStreamingRef.current = true;
     video.srcObject = streamRef.current;
-    video.play().catch((error) => {
-      setErrorMessage(`No se pudo iniciar la vista de cámara: ${error.message}`);
+    const streamDetections = async () => {
+      while (!cancelled && isStreamingRef.current) {
+        if (!video.videoWidth || !video.videoHeight) {
+          await new Promise((resolve) => window.setTimeout(resolve, 250));
+          continue;
+        }
+
+        const frameWidth = Math.min(640, video.videoWidth);
+        const frameHeight = Math.round(video.videoHeight * frameWidth / video.videoWidth);
+        const frameCanvas = document.createElement('canvas');
+        frameCanvas.width = frameWidth;
+        frameCanvas.height = frameHeight;
+        const context = frameCanvas.getContext('2d');
+        if (!context) {
+          isStreamingRef.current = false;
+          setErrorMessage('No se pudo preparar el fotograma de la cámara.');
+          break;
+        }
+
+        context.drawImage(video, 0, 0, frameWidth, frameHeight);
+        let controller;
+        const startedAt = performance.now();
+        try {
+          const blob = await new Promise((resolve, reject) => {
+            frameCanvas.toBlob((result) => {
+              if (result) resolve(result);
+              else reject(new Error('No se pudo codificar el fotograma.'));
+            }, 'image/jpeg', 0.8);
+          });
+          const formData = new FormData();
+          formData.append('file', new File([blob], 'webcam.jpg', { type: 'image/jpeg' }));
+          controller = new AbortController();
+          inferenceAbortRef.current = controller;
+          const response = await fetch(`${API_BASE_URL}/detect`, {
+            method: 'POST',
+            body: formData,
+            signal: controller.signal,
+          });
+          const payload = await response.json().catch(() => null);
+          if (!response.ok) {
+            throw new Error(payload?.detail || `Error HTTP ${response.status}`);
+          }
+          if (!isValidDetections(payload)) {
+            throw new Error('La respuesta de /detect no coincide con el formato esperado.');
+          }
+          if (cancelled || !isStreamingRef.current) break;
+
+          const overlay = videoCanvasRef.current;
+          if (overlay) drawDetections(overlay, frameWidth, frameHeight, payload);
+          setDetections(payload);
+          setHasAnalysis(true);
+          setLatencyMs((performance.now() - startedAt).toFixed(1));
+          setErrorMessage('');
+        } catch (error) {
+          if (cancelled || !isStreamingRef.current) break;
+          setErrorMessage(`No se pudo analizar el video: ${error.message}`);
+        } finally {
+          if (inferenceAbortRef.current === controller) inferenceAbortRef.current = null;
+        }
+
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
+      }
+    };
+
+    video.play().then(() => {
+      if (!cancelled) void streamDetections();
+    }).catch((error) => {
+      if (!cancelled) {
+        isStreamingRef.current = false;
+        setErrorMessage(`No se pudo iniciar la vista de cámara: ${error.message}`);
+      }
     });
 
     return () => {
+      cancelled = true;
+      isStreamingRef.current = false;
+      inferenceAbortRef.current?.abort();
+      inferenceAbortRef.current = null;
       video.srcObject = null;
     };
   }, [activeTab, cameraActive]);
 
   useEffect(() => () => {
+    isStreamingRef.current = false;
+    inferenceAbortRef.current?.abort();
     streamRef.current?.getTracks().forEach((track) => track.stop());
   }, []);
 
@@ -180,6 +266,9 @@ export default function App() {
     setDetections([]);
     setHasAnalysis(false);
     setLatencyMs(null);
+    const canvas = videoCanvasRef.current;
+    const context = canvas?.getContext('2d');
+    if (canvas && context) context.clearRect(0, 0, canvas.width, canvas.height);
   };
 
   const selectFile = (file) => {
@@ -223,15 +312,7 @@ export default function App() {
         throw new Error('La API devolvió una respuesta de detección no válida.');
       }
 
-      const validPayload = payload.every((item) =>
-        Array.isArray(item?.caja)
-        && item.caja.length === 4
-        && item.caja.every(Number.isFinite)
-        && typeof item.clase === 'string'
-        && Number.isFinite(item.confianza)
-        && Object.prototype.hasOwnProperty.call(ACTIONS, item.accion),
-      );
-      if (!validPayload) {
+      if (!isValidDetections(payload)) {
         throw new Error('La respuesta de /detect no coincide con el formato esperado.');
       }
 
@@ -246,15 +327,16 @@ export default function App() {
   };
 
   const stopCamera = () => {
+    isStreamingRef.current = false;
+    inferenceAbortRef.current?.abort();
+    inferenceAbortRef.current = null;
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     setCameraActive(false);
-    setCameraPreviewUrl(null);
   };
 
   const startCamera = async () => {
     setErrorMessage('');
-    setCameraPreviewUrl(null);
     clearResults();
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -270,39 +352,6 @@ export default function App() {
       setCameraActive(true);
     } catch (error) {
       setErrorMessage(`No se pudo acceder a la cámara: ${error.message}`);
-    }
-  };
-
-  const captureFrame = async () => {
-    const video = videoRef.current;
-    if (!video?.videoWidth || !video?.videoHeight) {
-      setErrorMessage('La cámara todavía no tiene un fotograma disponible.');
-      return;
-    }
-
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const context = canvas.getContext('2d');
-    if (!context) {
-      setErrorMessage('No se pudo preparar el fotograma de la cámara.');
-      return;
-    }
-
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    try {
-      const blob = await new Promise((resolve, reject) => {
-        canvas.toBlob((result) => {
-          if (result) resolve(result);
-          else reject(new Error('No se pudo codificar el fotograma.'));
-        }, 'image/jpeg', 0.92);
-      });
-      const file = new File([blob], 'captura-webcam.jpg', { type: 'image/jpeg' });
-      setCameraPreviewUrl(URL.createObjectURL(blob));
-      setCameraAspectRatio(`${canvas.width} / ${canvas.height}`);
-      await analyzeImage(file);
-    } catch (error) {
-      setErrorMessage(`No se pudo capturar el fotograma: ${error.message}`);
     }
   };
 
@@ -383,7 +432,7 @@ export default function App() {
           <div className="panel-heading">
             <div>
               <p className="eyebrow">FUENTE DE IMAGEN</p>
-              <h3>{activeTab === 'image' ? 'Cargar composición' : 'Capturar fotograma'}</h3>
+              <h3>{activeTab === 'image' ? 'Cargar composición' : 'Detección en vivo'}</h3>
             </div>
             {activeTab === 'image' && selectedFile && (
               <button
@@ -467,32 +516,11 @@ export default function App() {
                 <div className="camera-idle">
                   <span className="camera-icon" aria-hidden="true">◉</span>
                   <strong>Cámara desactivada</strong>
-                  <span>Inicia la cámara y captura un fotograma para inspeccionar todas las papas.</span>
+                  <span>Inicia la cámara para inspeccionar las papas en tiempo real.</span>
                   <button type="button" className="primary-button" disabled={!canDetect} onClick={startCamera}>
                     Iniciar cámara
                   </button>
                 </div>
-              ) : cameraPreviewUrl ? (
-                <>
-                  <div className="image-well camera-image-well">
-                    <ImageWithDetections
-                      src={cameraPreviewUrl}
-                      detections={detections}
-                      alt="Fotograma capturado con detecciones YOLO"
-                    />
-                  </div>
-                  <div className="camera-actions">
-                    <button type="button" className="secondary-button" onClick={() => {
-                      setCameraPreviewUrl(null);
-                      clearResults();
-                    }}>
-                      Volver a la cámara
-                    </button>
-                    <button type="button" className="secondary-button danger" onClick={stopCamera}>
-                      Detener cámara
-                    </button>
-                  </div>
-                </>
               ) : (
                 <>
                   <div className="video-frame" style={{ aspectRatio: cameraAspectRatio }}>
@@ -506,12 +534,14 @@ export default function App() {
                         if (videoWidth && videoHeight) setCameraAspectRatio(`${videoWidth} / ${videoHeight}`);
                       }}
                     />
+                    <canvas
+                      ref={videoCanvasRef}
+                      className="detection-canvas"
+                      aria-hidden="true"
+                    />
                     <span className="live-tag"><span className="status-dot" /> EN VIVO</span>
                   </div>
                   <div className="camera-actions">
-                    <button type="button" className="primary-button" disabled={!canDetect || isAnalyzing} onClick={captureFrame}>
-                      {isAnalyzing ? <><span className="spinner" /> Analizando fotograma...</> : 'Capturar y analizar'}
-                    </button>
                     <button type="button" className="secondary-button danger" onClick={stopCamera}>
                       Detener cámara
                     </button>
@@ -544,7 +574,7 @@ export default function App() {
             <div className="empty-results">
               <span aria-hidden="true">⌖</span>
               <strong>Esperando análisis</strong>
-              <p>Carga una imagen o captura un fotograma para ver cajas y clasificación.</p>
+              <p>Carga una imagen o activa la cámara para ver cajas y clasificación.</p>
             </div>
           ) : detections.length === 0 ? (
             <div className="empty-results no-detections">

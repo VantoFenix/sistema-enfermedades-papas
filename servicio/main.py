@@ -225,7 +225,7 @@ async def predict(file: UploadFile = File(...)):
 async def detect(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
     """
     Endpoint de dos etapas (YOLO11n + ResNet18 en batch):
-    1. Detecta todas las papas en la imagen con YOLO (conf=0.5).
+    1. Detecta todas las papas en la imagen con YOLO (conf=0.62, iou=0.45).
     2. Recorta cada caja con padding del 10% en formato RGB.
     3. Clasifica todos los recortes en un único lote (batch) con DefectosPapaResNet.
     """
@@ -256,7 +256,7 @@ async def detect(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
     device = app_state["device"]
 
     # 1. Detección multi-objeto con YOLO11n
-    yolo_results = detector.predict(source=image, conf=0.5, verbose=False)
+    yolo_results = detector.predict(source=image, conf=0.62, iou=0.45, verbose=False)
     if not yolo_results or yolo_results[0].boxes is None or len(yolo_results[0].boxes) == 0:
         return []
 
@@ -275,8 +275,17 @@ async def detect(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
         if bx2 <= bx1 or by2 <= by1:
             continue
 
-        bw = x2 - x1
-        bh = y2 - y1
+        bw = bx2 - bx1
+        bh = by2 - by1
+        area_ratio = (bw * bh) / (img_w * img_h)
+        if (
+            area_ratio < 0.008
+            or area_ratio > 0.85
+            or bw / bh > 3.5
+            or bh / bw > 3.5
+        ):
+            continue
+
         pad_x = bw * 0.10
         pad_y = bh * 0.10
 
