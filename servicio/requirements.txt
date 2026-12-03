@@ -1,9 +1,10 @@
-fastapi==0.115.5
-uvicorn==0.32.1
-python-multipart==0.0.17
-requests==2.32.3
-torch==2.5.1
-torchvision==0.20.1
-pillow==11.0.0
+# Dependencias del microservicio de inferencia (contenedor Docker)
+# torch==2.8.0 y torchvision==0.23.0 (CPU) se instalan aparte en el Dockerfile
+fastapi==0.115.0
+uvicorn==0.30.6
+python-multipart==0.0.33
+ultralytics==8.4.225
+opencv-python==5.0.0.93
+pillow==12.2.0
+numpy==2.5.4
 torchinfo==1.8.0
-numpy==1.26.4

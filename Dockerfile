@@ -1,41 +1,34 @@
-# 1. Imagen base oficial con versión estricta fija (no latest)
-FROM python:3.11-slim
+# HotPotato - Microservicio de inspección en dos etapas (YOLO11n + ResNet18)
+FROM python:3.13-slim
 
-# Metadatos del contenedor
-LABEL maintainer="Grupo 1 - Percepción Computacional"
-LABEL description="Microservicio de clasificación de defectos en tubérculos de papa (HotPotato)"
+LABEL maintainer="Grupo 1 - Percepcion Computacional"
+LABEL description="Microservicio de deteccion (YOLO11n) y clasificacion (ResNet18) de defectos en tuberculos de papa (HotPotato)"
 
-# Variables de entorno para Python
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8000
 
 WORKDIR /app
 
-# Instalar curl para HEALTHCHECK y dependencias mínimas de sistema
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
+    curl libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
-# Copiar requirements.txt a la raíz de trabajo
-COPY requirements.txt .
-
-# Instalar PyTorch CPU ligero primero (para ahorrar >3.5GB de binarios CUDA) y dependencias fijadas
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir torch==2.5.1 torchvision==0.20.1 --extra-index-url https://download.pytorch.org/whl/cpu && \
-    pip install --no-cache-dir -r requirements.txt
+    pip install --no-cache-dir torch==2.8.0 torchvision==0.23.0 \
+    --index-url https://download.pytorch.org/whl/cpu
 
-# Copiar servicio, código fuente y pesos entrenados del modelo
+COPY servicio/requirements.txt /app/servicio/requirements.txt
+RUN pip install --no-cache-dir -r /app/servicio/requirements.txt
+
 COPY servicio/ /app/servicio/
 COPY src/ /app/src/
 COPY models/defectos_v1.pt /app/models/defectos_v1.pt
+COPY models/detector_papa.pt /app/models/detector_papa.pt
 
-# Exponer el puerto de FastAPI
 EXPOSE 8000
 
-# Verificación de salud periódica mediante healthcheck
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD curl -f http://localhost:8000/health || exit 1
 
-# Comando de arranque del servidor ASGI
 CMD ["uvicorn", "servicio.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -1,0 +1,29 @@
+{
+  "run_id": "df8cdf55edb24b13abf0d8570972f0aa",
+  "experimento": "HotPotato_Potato_Detection",
+  "data": "C:\\Users\\TiagoTZ\\Desktop\\Proyectos\\Percepcion\\sistema-enfermedades-papas\\data\\detector\\data.yaml",
+  "minutos_entrenamiento": 10.37,
+  "epocas_ejecutadas": 50,
+  "hiperparametros": {
+    "imgsz": 640,
+    "epochs": 50,
+    "patience": 10,
+    "batch": 16,
+    "seed": 42
+  },
+  "metricas": {
+    "val": {
+      "mAP50": 0.9882,
+      "mAP50-95": 0.9404,
+      "precision": 0.9835,
+      "recall": 0.9808
+    },
+    "test": {
+      "mAP50": 0.9889,
+      "mAP50-95": 0.9336,
+      "precision": 0.9897,
+      "recall": 0.9774
+    }
+  },
+  "pesos": "C:\\Users\\TiagoTZ\\Desktop\\Proyectos\\Percepcion\\sistema-enfermedades-papas\\runs\\detector\\yolo11n_papa\\weights\\best.pt"
+}

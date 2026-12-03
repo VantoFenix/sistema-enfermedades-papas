@@ -48,6 +48,7 @@ mlruns/
 mlflow.db
 logs/
 output/
+revision_cajas/
 pipeline/checkpoints_kafka/
 pipeline/checkpoints_parquet/
 yolo11n.pt

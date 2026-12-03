@@ -1,0 +1,100 @@
+{
+  "split": "test",
+  "detector": "C:\\Users\\TiagoTZ\\Desktop\\Proyectos\\Percepcion\\sistema-enfermedades-papas\\models\\detector_papa.pt",
+  "clasificador": "C:\\Users\\TiagoTZ\\Desktop\\Proyectos\\Percepcion\\sistema-enfermedades-papas\\models\\defectos_v1.pt",
+  "parametros": {
+    "conf": 0.5,
+    "iou": 0.5,
+    "umbral_revision": 0.75,
+    "pad": 0.1
+  },
+  "papas_reales": 1458,
+  "papas_detectadas": 1431,
+  "recall_deteccion": 0.9815,
+  "falsos_positivos_detector": 12,
+  "f1_macro_end2end": 0.7161,
+  "exactitud_end2end": 0.7401,
+  "f1_macro_solo_detectadas": 0.7235,
+  "por_clase": {
+    "Blackspot Bruising": {
+      "precision": 0.6484,
+      "recall": 0.6716,
+      "f1": 0.6598,
+      "soporte": 335
+    },
+    "Dry Rot": {
+      "precision": 0.7488,
+      "recall": 0.8411,
+      "f1": 0.7923,
+      "soporte": 535
+    },
+    "Healthy Potatoes": {
+      "precision": 0.8801,
+      "recall": 0.8827,
+      "f1": 0.8814,
+      "soporte": 341
+    },
+    "Soft Rot": {
+      "precision": 0.7305,
+      "recall": 0.417,
+      "f1": 0.5309,
+      "soporte": 247
+    }
+  },
+  "porcentaje_a_revision_humana": 0.1385,
+  "enfermas_que_pasan_a_produccion": {
+    "cantidad": 49,
+    "de": 1117,
+    "tasa": 0.0439
+  },
+  "sanas_descartadas": {
+    "cantidad": 17,
+    "de": 341,
+    "tasa": 0.0499
+  },
+  "matriz_confusion": {
+    "filas_real": [
+      "Blackspot Bruising",
+      "Dry Rot",
+      "Healthy Potatoes",
+      "Soft Rot"
+    ],
+    "columnas_pred": [
+      "Blackspot Bruising",
+      "Dry Rot",
+      "Healthy Potatoes",
+      "Soft Rot",
+      "No detectada"
+    ],
+    "valores": [
+      [
+        225,
+        72,
+        20,
+        9,
+        9
+      ],
+      [
+        39,
+        450,
+        12,
+        28,
+        6
+      ],
+      [
+        22,
+        14,
+        301,
+        1,
+        3
+      ],
+      [
+        61,
+        65,
+        9,
+        103,
+        9
+      ]
+    ]
+  }
+}

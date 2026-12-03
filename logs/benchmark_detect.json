@@ -1,0 +1,69 @@
+{
+  "health": {
+    "status": "ok",
+    "model": "HotPotato-ResNet18",
+    "version": "1",
+    "detector": {
+      "loaded": true,
+      "model": "HotPotato-YOLO11n",
+      "version": "detector_papa.pt"
+    },
+    "clasificador": {
+      "loaded": true,
+      "model": "HotPotato-ResNet18",
+      "version": "1"
+    }
+  },
+  "resultados": [
+    {
+      "papas_escena": 1,
+      "imagen": "data\\detector\\test\\images\\test_0000.jpg",
+      "bbox_recorte": [
+        20,
+        460,
+        206,
+        620
+      ],
+      "exitosas": 150,
+      "total": 150,
+      "min_ms": 27.98,
+      "mean_ms": 58.0,
+      "p50_ms": 56.74,
+      "p95_ms": 86.33,
+      "p99_ms": 96.08,
+      "max_ms": 115.72,
+      "detecciones_api": 1,
+      "cumple_sla_150ms": true
+    },
+    {
+      "papas_escena": 3,
+      "imagen": "data\\detector\\test\\images\\test_0001.jpg",
+      "bbox_recorte": null,
+      "exitosas": 150,
+      "total": 150,
+      "min_ms": 38.55,
+      "mean_ms": 54.06,
+      "p50_ms": 49.39,
+      "p95_ms": 84.21,
+      "p99_ms": 90.61,
+      "max_ms": 92.83,
+      "detecciones_api": 3,
+      "cumple_sla_150ms": true
+    },
+    {
+      "papas_escena": 6,
+      "imagen": "data\\detector\\test\\images\\test_0005.jpg",
+      "bbox_recorte": null,
+      "exitosas": 150,
+      "total": 150,
+      "min_ms": 59.55,
+      "mean_ms": 67.77,
+      "p50_ms": 66.51,
+      "p95_ms": 77.92,
+      "p99_ms": 89.1,
+      "max_ms": 96.21,
+      "detecciones_api": 6,
+      "cumple_sla_150ms": true
+    }
+  ]
+}

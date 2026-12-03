@@ -1,0 +1,21 @@
+{
+  "modo": "local_microbatch_emulacion",
+  "duracion_s": 180,
+  "fps": 5.0,
+  "micro_lotes": 90,
+  "frames_producidos": 901,
+  "frames_procesados": 901,
+  "detecciones_totales": 4657,
+  "latencia_promedio_ms": 185.68,
+  "latencia_std_ms": 68.14,
+  "latencia_p50_ms": 172.03,
+  "latencia_p95_ms": 245.76,
+  "variacion_cv_pct": 36.7,
+  "cumple_variacion_15pct": false,
+  "lag_max": 4,
+  "lag_final": 0,
+  "sin_acumulacion_lag": true,
+  "velocidad_cinta_ms": 0.5,
+  "tiempo_ciclo_total_s": 2.186,
+  "distancia_minima_m": 1.093
+}
