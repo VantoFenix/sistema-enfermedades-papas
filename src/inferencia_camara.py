@@ -142,6 +142,35 @@ def determinar_accion(clase: str, confianza: float) -> str:
     return "separar"
 
 
+def suprimir_solapadas(xyxy, confs, umbral: float):
+    """Elimina cajas duplicadas sobre el mismo tubérculo.
+
+    Recorre las cajas de mayor a menor confianza del detector y descarta
+    cualquier caja cuya intersección con una caja ya aceptada cubra más
+    de `umbral` del área de la caja más pequeña (caja contenida o casi
+    contenida en otra). Devuelve los índices que se conservan.
+    """
+    orden = np.argsort(-confs)
+    conservadas = []
+    for i in orden:
+        x1, y1, x2, y2 = xyxy[i]
+        area_i = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+        duplicada = False
+        for j in conservadas:
+            a1, b1, a2, b2 = xyxy[j]
+            iw = max(0.0, min(x2, a2) - max(x1, a1))
+            ih = max(0.0, min(y2, b2) - max(y1, b1))
+            inter = iw * ih
+            area_j = max(0.0, a2 - a1) * max(0.0, b2 - b1)
+            menor = min(area_i, area_j)
+            if menor > 0 and inter / menor > umbral:
+                duplicada = True
+                break
+        if not duplicada:
+            conservadas.append(int(i))
+    return sorted(conservadas)
+
+
 def cargar_modelos(detector_path: str, clasificador_path: str):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -223,6 +252,7 @@ def run_inference(args) -> None:
                 persist=True,
                 tracker="bytetrack.yaml",
                 conf=args.conf,
+                iou=args.iou,
                 verbose=False,
             )
 
@@ -233,6 +263,12 @@ def run_inference(args) -> None:
                 boxes = results[0].boxes
                 xyxy_list = boxes.xyxy.cpu().numpy()
                 ids_list = boxes.id.int().cpu().tolist() if boxes.id is not None else [None] * len(xyxy_list)
+
+                # Supresión de cajas duplicadas (caja contenida dentro de otra)
+                confs_det = boxes.conf.cpu().numpy()
+                keep = suprimir_solapadas(xyxy_list, confs_det, args.solape)
+                xyxy_list = xyxy_list[keep]
+                ids_list = [ids_list[k] for k in keep]
 
                 for box, track_id in zip(xyxy_list, ids_list):
                     x1, y1, x2, y2 = box.tolist()
@@ -405,6 +441,8 @@ def main():
     parser.add_argument("--detector", default=default_detector, help="Ruta a pesos YOLO11n (.pt)")
     parser.add_argument("--clasificador", default=default_clasificador, help="Ruta a pesos ResNet18 (.pt)")
     parser.add_argument("--conf", type=float, default=0.5, help="Umbral de confianza del detector YOLO")
+    parser.add_argument("--iou", type=float, default=0.4, help="Umbral IoU del NMS de YOLO (menor = menos cajas superpuestas)")
+    parser.add_argument("--solape", type=float, default=0.6, help="Fracción de la caja menor cubierta por otra a partir de la cual se descarta como duplicada")
     parser.add_argument("--line-pos", type=float, default=0.60, help="Posición horizontal relativa de la línea virtual (0-1)")
     parser.add_argument("--kafka-server", default="localhost:9092", help="Dirección bootstrap del broker Kafka")
     parser.add_argument("--topic", default="alertas-eyeccion", help="Tópico Kafka de alertas")
