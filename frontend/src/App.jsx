@@ -1,751 +1,589 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const API_BASE_URL = 'http://localhost:8000';
-const CLASES = ['Blackspot Bruising', 'Dry Rot', 'Healthy Potatoes', 'Soft Rot'];
 
-const CLASS_DESCRIPTIONS = {
-  'Healthy Potatoes': {
-    name: 'Papa Sana (Healthy)',
-    badge: 'Conforme',
-    isHealthy: true,
-    color: '#10b981'
-  },
-  'Blackspot Bruising': {
-    name: 'Mancha Negra (Blackspot Bruising)',
-    badge: 'Defecto Físico',
-    isHealthy: false,
-    color: '#ef4444'
-  },
-  'Dry Rot': {
-    name: 'Pudrición Seca (Dry Rot - Fusarium)',
-    badge: 'Fúngico',
-    isHealthy: false,
-    color: '#f59e0b'
-  },
-  'Soft Rot': {
-    name: 'Pudrición Blanda (Soft Rot - Pectobacterium)',
-    badge: 'Bacteriano Crítico',
-    isHealthy: false,
-    color: '#dc2626'
-  }
+const ACTIONS = {
+  pasa: { label: 'PASA', color: '#22c55e' },
+  separar: { label: 'SEPARAR', color: '#ef4444' },
+  revisar: { label: 'REVISAR', color: '#f59e0b' },
 };
 
-export default function App() {
-  // 1. Estado de conectividad API
-  const [apiStatus, setApiStatus] = useState({ online: false, loading: true, data: null });
-  const [activeTab, setActiveTab] = useState('image'); // 'image' | 'camera'
+function drawDetections(canvas, imageWidth, imageHeight, detections) {
+  canvas.width = imageWidth;
+  canvas.height = imageHeight;
 
-  // 2. Estado de Modo Imagen
+  const context = canvas.getContext('2d');
+  if (!context) return;
+
+  context.clearRect(0, 0, imageWidth, imageHeight);
+  const fontSize = Math.max(14, imageWidth * 0.02);
+  const paddingX = Math.max(6, fontSize * 0.45);
+  const paddingY = Math.max(4, fontSize * 0.28);
+  const lineWidth = Math.max(2, imageWidth * 0.003);
+  context.font = `700 ${fontSize}px system-ui, sans-serif`;
+  context.textBaseline = 'middle';
+  context.lineWidth = lineWidth;
+
+  detections.forEach((detection) => {
+    const [rawX1, rawY1, rawX2, rawY2] = detection.caja;
+    const x1 = Math.max(0, Math.min(imageWidth, rawX1));
+    const y1 = Math.max(0, Math.min(imageHeight, rawY1));
+    const x2 = Math.max(0, Math.min(imageWidth, rawX2));
+    const y2 = Math.max(0, Math.min(imageHeight, rawY2));
+    if (x2 <= x1 || y2 <= y1) return;
+
+    const action = ACTIONS[detection.accion];
+    const confidence = `${(detection.confianza * 100).toFixed(1)}%`;
+    const label = `${detection.clase} · ${confidence} · ${action.label}`;
+    const labelWidth = context.measureText(label).width + paddingX * 2;
+    const labelHeight = fontSize + paddingY * 2;
+    const labelX = Math.max(0, Math.min(imageWidth - labelWidth, x1));
+    const labelY = y1 >= labelHeight ? y1 - labelHeight : y1;
+
+    context.strokeStyle = action.color;
+    context.lineWidth = lineWidth;
+    context.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    context.fillStyle = action.color;
+    context.fillRect(labelX, labelY, labelWidth, labelHeight);
+    context.fillStyle = '#ffffff';
+    context.fillText(label, labelX + paddingX, labelY + labelHeight / 2);
+  });
+}
+
+function ImageWithDetections({ src, detections, alt }) {
+  const imageRef = useRef(null);
+  const canvasRef = useRef(null);
+
+  const draw = useCallback(() => {
+    const image = imageRef.current;
+    const canvas = canvasRef.current;
+    if (!image?.naturalWidth || !image?.naturalHeight || !canvas) return;
+    drawDetections(canvas, image.naturalWidth, image.naturalHeight, detections);
+  }, [detections]);
+
+  useEffect(() => {
+    draw();
+  }, [draw, src]);
+
+  return (
+    <div className="media-frame">
+      <img
+        ref={imageRef}
+        className="media-image"
+        src={src}
+        alt={alt}
+        onLoad={draw}
+      />
+      <canvas ref={canvasRef} className="detection-canvas" aria-hidden="true" />
+    </div>
+  );
+}
+
+function ModelBadge({ name, version, loaded, checking, reachable }) {
+  const state = checking ? 'Conectando' : !reachable ? 'Sin conexión' : loaded ? 'Activo' : 'No cargado';
+  const stateClass = checking ? 'checking' : !reachable || !loaded ? 'offline' : 'online';
+
+  return (
+    <div className={`model-badge ${stateClass}`} title={`${name} · ${version}`}>
+      <span className="status-dot" />
+      <span className="model-badge-copy">
+        <strong>{name}</strong>
+        <span>{version} · {state}</span>
+      </span>
+    </div>
+  );
+}
+
+export default function App() {
+  const [apiStatus, setApiStatus] = useState({
+    checking: true,
+    reachable: false,
+    data: null,
+  });
+  const [activeTab, setActiveTab] = useState('image');
   const [selectedFile, setSelectedFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
-  const [isDragOver, setIsDragOver] = useState(false);
-  const [analyzingImage, setAnalyzingImage] = useState(false);
-
-  // 3. Estado de Modo Cámara
+  const [cameraPreviewUrl, setCameraPreviewUrl] = useState(null);
   const [cameraActive, setCameraActive] = useState(false);
-  const videoRef = useRef(null);
-  const canvasRef = useRef(null);
-  const roiRef = useRef(null);
-  const streamRef = useRef(null);
-  const intervalRef = useRef(null);
-  const isProcessingRef = useRef(false);
-
-  // Buffer para Suavizado Temporal (Promedio Móvil de 4 frames)
-  const historyRef = useRef([]);
-
-  // 4. Estado de Resultados y Telemetría Compartidos
-  const [result, setResult] = useState(null);
+  const [detections, setDetections] = useState([]);
+  const [hasAnalysis, setHasAnalysis] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [latencyMs, setLatencyMs] = useState(null);
-  const [errorMsg, setErrorMsg] = useState(null);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [cameraAspectRatio, setCameraAspectRatio] = useState('4 / 3');
 
   const fileInputRef = useRef(null);
-
-  // Verificación periódica de la API (cada 5 segundos)
-  const checkHealth = async () => {
-    try {
-      const res = await fetch(`${API_BASE_URL}/health`);
-      if (res.ok) {
-        const data = await res.json();
-        setApiStatus({ online: true, loading: false, data });
-      } else {
-        setApiStatus({ online: false, loading: false, data: null });
-      }
-    } catch {
-      setApiStatus({ online: false, loading: false, data: null });
-    }
-  };
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
 
   useEffect(() => {
+    let active = true;
+
+    const checkHealth = async () => {
+      try {
+        const response = await fetch(`${API_BASE_URL}/health`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        if (active) setApiStatus({ checking: false, reachable: true, data });
+      } catch {
+        if (active) setApiStatus({ checking: false, reachable: false, data: null });
+      }
+    };
+
     checkHealth();
-    const interval = setInterval(checkHealth, 5000);
-    return () => clearInterval(interval);
+    const intervalId = window.setInterval(checkHealth, 10000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
   }, []);
 
-  // Control de Cámara Web
-  const startCamera = async () => {
-    try {
-      setErrorMsg(null);
-      historyRef.current = []; // Reiniciar buffer de suavizado
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'environment' }
-      });
-
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-      streamRef.current = stream;
-      setCameraActive(true);
-    } catch (err) {
-      setErrorMsg(`Error al acceder a la cámara web: ${err.message}`);
-      setCameraActive(false);
-    }
-  };
-
-  const stopCamera = () => {
-    if (intervalRef.current) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-    setCameraActive(false);
-    isProcessingRef.current = false;
-    historyRef.current = []; // Limpiar historial al detener
-  };
-
-  // Al cambiar de pestaña, apagar la cámara y limpiar buffers
-  const handleTabChange = (tab) => {
-    if (tab !== 'camera' && cameraActive) {
-      stopCamera();
-    }
-    setActiveTab(tab);
-    setErrorMsg(null);
-    historyRef.current = [];
-  };
-
-  // Cálculo de coordenadas del recorte ROI visual hacia el espacio nativo del sensor de video
-  const calculateRoiCoordinates = (video, roiElement) => {
-    const vw = video.videoWidth;
-    const vh = video.videoHeight;
-    if (!vw || !vh) return { sx: 0, sy: 0, sWidth: 224, sHeight: 224 };
-
-    if (roiElement && video) {
-      const videoRect = video.getBoundingClientRect();
-      const roiRect = roiElement.getBoundingClientRect();
-
-      if (videoRect.width > 0 && videoRect.height > 0) {
-        // Escala y compensación de centrado por object-fit: cover
-        const scale = Math.max(videoRect.width / vw, videoRect.height / vh);
-        const offsetX = (videoRect.width - vw * scale) / 2;
-        const offsetY = (videoRect.height - vh * scale) / 2;
-
-        const sx = Math.max(0, Math.round((roiRect.left - videoRect.left - offsetX) / scale));
-        const sy = Math.max(0, Math.round((roiRect.top - videoRect.top - offsetY) / scale));
-        const sWidth = Math.min(vw - sx, Math.round(roiRect.width / scale));
-        const sHeight = Math.min(vh - sy, Math.round(roiRect.height / scale));
-
-        return { sx, sy, sWidth, sHeight };
-      }
-    }
-
-    // Fallback simétrico centrado
-    const size = Math.round(Math.min(vw, vh) * 0.65);
-    return {
-      sx: Math.round((vw - size) / 2),
-      sy: Math.round((vh - size) / 2),
-      sWidth: size,
-      sHeight: size
-    };
-  };
-
-  // Ciclo de Inferencia de Cámara (5 FPS = 200 ms) con Recorte ROI Estricto y Suavizado Temporal
   useEffect(() => {
-    if (!cameraActive) return;
+    if (previewUrl) return () => URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
 
-    const captureAndPredict = () => {
-      if (isProcessingRef.current || !videoRef.current || !canvasRef.current) return;
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
-      const roiElement = roiRef.current;
+  useEffect(() => {
+    if (cameraPreviewUrl) return () => URL.revokeObjectURL(cameraPreviewUrl);
+  }, [cameraPreviewUrl]);
 
-      // Asegurar que el video tenga fotogramas listos
-      if (video.readyState < 2) return;
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!cameraActive || activeTab !== 'camera' || !video || !streamRef.current) return undefined;
 
-      const { sx, sy, sWidth, sHeight } = calculateRoiCoordinates(video, roiElement);
-
-      // Redimensionar el canvas a exactamente 224x224 (entrada estándar ResNet18)
-      canvas.width = 224;
-      canvas.height = 224;
-
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      // Recorte estricto: extrae únicamente el área visual del ROI
-      ctx.drawImage(video, sx, sy, sWidth, sHeight, 0, 0, 224, 224);
-
-      isProcessingRef.current = true;
-
-      canvas.toBlob(
-        async (blob) => {
-          if (!blob) {
-            isProcessingRef.current = false;
-            return;
-          }
-
-          const tStart = performance.now();
-          try {
-            const formData = new FormData();
-            formData.append('file', blob, 'roi_frame.jpg');
-
-            const res = await fetch(`${API_BASE_URL}/predict`, {
-              method: 'POST',
-              body: formData,
-            });
-
-            const tEnd = performance.now();
-            const elapsed = (tEnd - tStart).toFixed(1);
-
-            if (res.ok) {
-              const data = await res.json();
-
-              // Suavizado temporal: buffer de los últimos 4 vectores de probabilidades
-              historyRef.current.push(data.probabilidades);
-              if (historyRef.current.length > 4) {
-                historyRef.current.shift();
-              }
-
-              // Calcular promedio móvil por clase sobre los últimos 4 frames
-              const n = historyRef.current.length;
-              const smoothedProbs = {};
-              for (const cls of CLASES) {
-                const sum = historyRef.current.reduce((acc, curr) => acc + (curr[cls] || 0), 0);
-                smoothedProbs[cls] = sum / n;
-              }
-
-              // Determinar la clase ganadora suavizada
-              let bestClass = CLASES[0];
-              let maxProb = 0;
-              for (const [cls, prob] of Object.entries(smoothedProbs)) {
-                if (prob > maxProb) {
-                  maxProb = prob;
-                  bestClass = cls;
-                }
-              }
-
-              setResult({
-                clase_predicha: bestClass,
-                confianza: maxProb,
-                probabilidades: smoothedProbs,
-                modelo_version: data.modelo_version
-              });
-              setLatencyMs(elapsed);
-            }
-          } catch (err) {
-            console.warn('Fallo en frame de streaming:', err);
-          } finally {
-            isProcessingRef.current = false;
-          }
-        },
-        'image/jpeg',
-        0.85
-      );
-    };
-
-    intervalRef.current = setInterval(captureAndPredict, 200);
+    video.srcObject = streamRef.current;
+    video.play().catch((error) => {
+      setErrorMessage(`No se pudo iniciar la vista de cámara: ${error.message}`);
+    });
 
     return () => {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-        intervalRef.current = null;
-      }
+      video.srcObject = null;
     };
-  }, [cameraActive]);
+  }, [activeTab, cameraActive]);
 
-  // Manejo de Archivo de Imagen
-  const handleFileSelect = (file) => {
+  useEffect(() => () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  const detector = apiStatus.data?.detector;
+  const classifier = apiStatus.data?.clasificador;
+  const canDetect = apiStatus.reachable && detector?.loaded && classifier?.loaded;
+
+  const counts = useMemo(() => ({
+    total: detections.length,
+    healthy: detections.filter((item) => item.accion === 'pasa').length,
+    separate: detections.filter((item) => item.accion === 'separar').length,
+    review: detections.filter((item) => item.accion === 'revisar').length,
+  }), [detections]);
+
+  const clearResults = () => {
+    setDetections([]);
+    setHasAnalysis(false);
+    setLatencyMs(null);
+  };
+
+  const selectFile = (file) => {
     if (!file || !file.type.startsWith('image/')) {
-      setErrorMsg('Por favor selecciona un archivo de imagen válido (JPG, PNG).');
+      setErrorMessage('Selecciona un archivo de imagen válido.');
       return;
     }
-    setErrorMsg(null);
+
     setSelectedFile(file);
-    setResult(null);
-    setLatencyMs(null);
-    historyRef.current = [];
-
-    const objectUrl = URL.createObjectURL(file);
-    setPreviewUrl(objectUrl);
+    setPreviewUrl(URL.createObjectURL(file));
+    setErrorMessage('');
+    clearResults();
   };
 
-  const onDragOver = (e) => {
-    e.preventDefault();
-    setIsDragOver(true);
-  };
-
-  const onDragLeave = () => {
-    setIsDragOver(false);
-  };
-
-  const onDrop = (e) => {
-    e.preventDefault();
-    setIsDragOver(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      handleFileSelect(e.dataTransfer.files[0]);
+  const analyzeImage = async (file) => {
+    if (!file) return;
+    if (!canDetect) {
+      setErrorMessage('El detector y el clasificador deben estar activos antes de analizar.');
+      return;
     }
-  };
 
-  const handleAnalyzeImage = async () => {
-    if (!selectedFile) return;
-
-    setAnalyzingImage(true);
-    setErrorMsg(null);
-    historyRef.current = [];
-    const tStart = performance.now();
+    setIsAnalyzing(true);
+    setErrorMessage('');
+    setDetections([]);
+    setHasAnalysis(false);
+    const startedAt = performance.now();
 
     try {
       const formData = new FormData();
-      formData.append('file', selectedFile);
-
-      const res = await fetch(`${API_BASE_URL}/predict`, {
+      formData.append('file', file);
+      const response = await fetch(`${API_BASE_URL}/detect`, {
         method: 'POST',
         body: formData,
       });
 
-      const tEnd = performance.now();
-      const elapsed = (tEnd - tStart).toFixed(1);
-
-      if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.detail || `Error HTTP ${res.status}`);
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(payload?.detail || `Error HTTP ${response.status}`);
+      }
+      if (!Array.isArray(payload)) {
+        throw new Error('La API devolvió una respuesta de detección no válida.');
       }
 
-      const data = await res.json();
-      setResult(data);
-      setLatencyMs(elapsed);
-    } catch (err) {
-      setErrorMsg(`Fallo en inferencia: ${err.message}`);
+      const validPayload = payload.every((item) =>
+        Array.isArray(item?.caja)
+        && item.caja.length === 4
+        && item.caja.every(Number.isFinite)
+        && typeof item.clase === 'string'
+        && Number.isFinite(item.confianza)
+        && Object.prototype.hasOwnProperty.call(ACTIONS, item.accion),
+      );
+      if (!validPayload) {
+        throw new Error('La respuesta de /detect no coincide con el formato esperado.');
+      }
+
+      setDetections(payload);
+      setHasAnalysis(true);
+      setLatencyMs((performance.now() - startedAt).toFixed(1));
+    } catch (error) {
+      setErrorMessage(`No se pudo analizar la imagen: ${error.message}`);
     } finally {
-      setAnalyzingImage(false);
+      setIsAnalyzing(false);
     }
   };
 
-  // Lógica de decisión del Actuador PLC
-  // Regla estricta: Confianza >= 0.75 para Healthy o Defect. Si < 0.75, Derivar a revisión humana (Sec. 9.2.c).
-  const confianza = result?.confianza ?? 0;
-  const tieneBajaConfianza = result && confianza < 0.75;
-  const esPapaSana = result && !tieneBajaConfianza && result.clase_predicha === 'Healthy Potatoes';
-  const esDefecto = result && !tieneBajaConfianza && result.clase_predicha !== 'Healthy Potatoes';
+  const stopCamera = () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    setCameraActive(false);
+    setCameraPreviewUrl(null);
+  };
+
+  const startCamera = async () => {
+    setErrorMessage('');
+    setCameraPreviewUrl(null);
+    clearResults();
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setErrorMessage('Este navegador no permite acceder a la cámara.');
+      return;
+    }
+
+    try {
+      streamRef.current = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+        audio: false,
+      });
+      setCameraActive(true);
+    } catch (error) {
+      setErrorMessage(`No se pudo acceder a la cámara: ${error.message}`);
+    }
+  };
+
+  const captureFrame = async () => {
+    const video = videoRef.current;
+    if (!video?.videoWidth || !video?.videoHeight) {
+      setErrorMessage('La cámara todavía no tiene un fotograma disponible.');
+      return;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const context = canvas.getContext('2d');
+    if (!context) {
+      setErrorMessage('No se pudo preparar el fotograma de la cámara.');
+      return;
+    }
+
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    try {
+      const blob = await new Promise((resolve, reject) => {
+        canvas.toBlob((result) => {
+          if (result) resolve(result);
+          else reject(new Error('No se pudo codificar el fotograma.'));
+        }, 'image/jpeg', 0.92);
+      });
+      const file = new File([blob], 'captura-webcam.jpg', { type: 'image/jpeg' });
+      setCameraPreviewUrl(URL.createObjectURL(blob));
+      setCameraAspectRatio(`${canvas.width} / ${canvas.height}`);
+      await analyzeImage(file);
+    } catch (error) {
+      setErrorMessage(`No se pudo capturar el fotograma: ${error.message}`);
+    }
+  };
+
+  const handleTabChange = (tab) => {
+    if (tab !== 'camera' && cameraActive) stopCamera();
+    setActiveTab(tab);
+    setErrorMessage('');
+  };
+
+  const handleDrop = (event) => {
+    event.preventDefault();
+    setIsDragOver(false);
+    selectFile(event.dataTransfer.files?.[0]);
+  };
+
+  const modelStatusProps = {
+    checking: apiStatus.checking,
+    reachable: apiStatus.reachable,
+  };
 
   return (
-    <div className="dashboard-container">
-      {/* 1. Encabezado y Barra de Estado en Vivo */}
-      <header className="header-card">
-        <div className="brand-wrapper">
-          <div className="brand-icon">🥔</div>
+    <main className="dashboard">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">HP</div>
           <div>
-            <h1 className="brand-title">
-              HOTPOTATO AI
-              <span className="badge">INSPECCIÓN VISUAL EN LÍNEA</span>
-            </h1>
-            <p className="brand-subtitle">
-              Control de Calidad Fitosanitario y Accionamiento de Eyector PLC · ResNet18
-            </p>
+            <p className="eyebrow">CONTROL DE CALIDAD · VISIÓN ARTIFICIAL</p>
+            <h1>HotPotato <span>Inspection</span></h1>
           </div>
         </div>
-
-        <div>
-          {apiStatus.loading ? (
-            <div className="status-pill offline">
-              <span className="spinner" />
-              <span>Verificando API...</span>
-            </div>
-          ) : apiStatus.online ? (
-            <div className="status-pill online" title="Backend FastAPI en Docker">
-              <span className="pulse-dot online" />
-              <span>API Activa: {apiStatus.data?.model || 'HotPotato-ResNet18'} (v{apiStatus.data?.version || '1'})</span>
-            </div>
-          ) : (
-            <div className="status-pill offline" title="Verifique que el contenedor Docker esté en ejecución">
-              <span className="pulse-dot offline" />
-              <span>API Desconectada (Inicia Docker)</span>
-            </div>
-          )}
+        <div className="model-status" aria-label="Estado de modelos">
+          <ModelBadge
+            {...modelStatusProps}
+            name={detector?.model || 'HotPotato-YOLOv11n'}
+            version={detector?.version || 'detector_papa.pt'}
+            loaded={detector?.loaded}
+          />
+          <ModelBadge
+            {...modelStatusProps}
+            name={classifier?.model || 'HotPotato-ResNet18'}
+            version={classifier?.version ? `v${classifier.version}` : 'ResNet18'}
+            loaded={classifier?.loaded}
+          />
         </div>
       </header>
 
-      {/* Selector de Modo de Operación (Tabs) */}
-      <nav className="tabs-nav">
+      <section className="intro-row">
+        <div>
+          <p className="eyebrow">INSPECCIÓN MULTI-PAPA</p>
+          <h2>Detección y clasificación en dos etapas</h2>
+          <p className="intro-copy">YOLO11n localiza cada tubérculo; ResNet18 evalúa su estado fitosanitario.</p>
+        </div>
+        <div className={`api-indicator ${canDetect ? 'ready' : 'not-ready'}`}>
+          <span className="status-dot" />
+          {apiStatus.checking ? 'Conectando al servicio' : canDetect ? 'Sistema listo' : 'Servicio no disponible'}
+        </div>
+      </section>
+
+      <nav className="mode-tabs" aria-label="Modo de inspección">
         <button
-          className={`tab-btn ${activeTab === 'image' ? 'active' : ''}`}
+          type="button"
+          className={activeTab === 'image' ? 'mode-tab active' : 'mode-tab'}
           onClick={() => handleTabChange('image')}
         >
-          <span>📁</span>
-          <span>Modo 1: Inspección por Imagen (Subir Archivo)</span>
+          <span aria-hidden="true">▧</span> Subir imagen
         </button>
-
         <button
-          className={`tab-btn ${activeTab === 'camera' ? 'active' : ''}`}
+          type="button"
+          className={activeTab === 'camera' ? 'mode-tab active' : 'mode-tab'}
           onClick={() => handleTabChange('camera')}
         >
-          <span>📹</span>
-          <span>Modo 2: Cámara en Vivo — Banda Transportadora (5 FPS)</span>
+          <span aria-hidden="true">◉</span> Cámara web
         </button>
       </nav>
 
-      {/* Canvas oculto para muestreo de frames de video */}
-      <canvas ref={canvasRef} style={{ display: 'none' }} />
+      <div className="workspace-grid">
+        <section className="panel input-panel">
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">FUENTE DE IMAGEN</p>
+              <h3>{activeTab === 'image' ? 'Cargar composición' : 'Capturar fotograma'}</h3>
+            </div>
+            {activeTab === 'image' && selectedFile && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  setSelectedFile(null);
+                  setPreviewUrl(null);
+                  clearResults();
+                  setErrorMessage('');
+                }}
+              >
+                Limpiar
+              </button>
+            )}
+          </div>
 
-      {/* Rejilla Principal */}
-      <div className="main-grid">
-        {/* Columna Izquierda: Entrada Óptica (Imagen o Cámara según Tab) */}
-        <section className="panel-card">
           {activeTab === 'image' ? (
             <>
-              <div className="panel-header">
-                <h2 className="panel-title">
-                  📷 Carga de Fotograma Estático
-                </h2>
-                {selectedFile && (
-                  <button
-                    className="btn-secondary"
-                    onClick={() => {
-                      setSelectedFile(null);
-                      setPreviewUrl(null);
-                      setResult(null);
-                      historyRef.current = [];
-                    }}
-                  >
-                    Limpiar
-                  </button>
-                )}
-              </div>
-
-              <div
-                className={`dropzone ${isDragOver ? 'dragover' : ''}`}
-                onDragOver={onDragOver}
-                onDragLeave={onDragLeave}
-                onDrop={onDrop}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <input
-                  type="file"
-                  ref={fileInputRef}
-                  onChange={(e) => e.target.files?.[0] && handleFileSelect(e.target.files[0])}
-                  accept="image/jpeg,image/png,image/jpg"
-                  style={{ display: 'none' }}
-                />
-
-                {previewUrl ? (
-                  <div className="preview-container">
-                    <img src={previewUrl} alt="Vista previa del tubérculo" className="preview-image" />
-                    <span className="file-info-badge font-mono">
-                      {selectedFile.name} ({(selectedFile.size / 1024).toFixed(1)} KB)
-                    </span>
-                  </div>
-                ) : (
-                  <>
-                    <div className="dropzone-icon">📥</div>
-                    <h3 className="dropzone-title">Arrastra una imagen de tubérculo aquí</h3>
-                    <p className="dropzone-subtitle">o haz clic para explorar tus archivos (JPG, PNG)</p>
-                  </>
-                )}
-              </div>
-
-              {errorMsg && (
-                <div style={{ marginTop: '14px', color: '#f87171', fontSize: '13px', background: 'rgba(239,68,68,0.1)', padding: '10px 14px', borderRadius: '8px', border: '1px solid rgba(239,68,68,0.3)' }}>
-                  ⚠️ {errorMsg}
+              <input
+                ref={fileInputRef}
+                className="visually-hidden"
+                type="file"
+                accept="image/*"
+                onChange={(event) => {
+                  selectFile(event.target.files?.[0]);
+                  event.target.value = '';
+                }}
+              />
+              {previewUrl ? (
+                <div
+                  className={`image-well has-image ${isDragOver ? 'drag-over' : ''}`}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    setIsDragOver(true);
+                  }}
+                  onDragLeave={() => setIsDragOver(false)}
+                  onDrop={handleDrop}
+                >
+                  <ImageWithDetections
+                    src={previewUrl}
+                    detections={detections}
+                    alt="Imagen cargada con detecciones YOLO"
+                  />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className={`image-well upload-well ${isDragOver ? 'drag-over' : ''}`}
+                  onClick={() => fileInputRef.current?.click()}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    setIsDragOver(true);
+                  }}
+                  onDragLeave={() => setIsDragOver(false)}
+                  onDrop={handleDrop}
+                >
+                  <span className="upload-icon" aria-hidden="true">↑</span>
+                  <strong>Arrastra una imagen o haz clic para buscar</strong>
+                  <span>JPG, PNG, WEBP · Puedes usar composiciones de data/detector/test/images/</span>
+                </button>
+              )}
+              {selectedFile && (
+                <div className="file-meta">
+                  <span className="file-name">{selectedFile.name}</span>
+                  <span>{(selectedFile.size / 1024).toFixed(1)} KB</span>
                 </div>
               )}
-
               <button
-                className="btn-primary"
-                onClick={handleAnalyzeImage}
-                disabled={!selectedFile || analyzingImage || !apiStatus.online}
+                type="button"
+                className="primary-button"
+                disabled={!selectedFile || !canDetect || isAnalyzing}
+                onClick={() => analyzeImage(selectedFile)}
               >
-                {analyzingImage ? (
-                  <>
-                    <span className="spinner" />
-                    <span>Ejecutando Inferencia Neuronal...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>⚡</span>
-                    <span>Analizar Tubérculo</span>
-                  </>
-                )}
+                {isAnalyzing ? <><span className="spinner" /> Analizando detecciones...</> : 'Analizar imagen'}
               </button>
             </>
           ) : (
             <>
-              <div className="panel-header">
-                <h2 className="panel-title">
-                  🎥 Transmisión en Tiempo Real (Banda Transportadora)
-                </h2>
-                <span className="fps-badge font-mono">
-                  {cameraActive ? 'MUESTREO: 5 FPS (200ms)' : 'STANDBY'}
-                </span>
-              </div>
-
-              {/* Vista de Cámara con Guía ROI Superpuesta */}
-              <div className="camera-container">
-                <video
-                  ref={videoRef}
-                  playsInline
-                  muted
-                  autoPlay
-                  className="camera-video"
-                  style={{ display: cameraActive ? 'block' : 'none' }}
-                />
-
-                {!cameraActive && (
-                  <div className="camera-placeholder">
-                    <div style={{ fontSize: '48px', marginBottom: '10px' }}>📹</div>
-                    <h3 style={{ fontSize: '15px', color: '#fff', marginBottom: '6px' }}>
-                      Cámara en Línea Desactivada
-                    </h3>
-                    <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                      Inicia la cámara para simular la captura en movimiento sobre la banda clasificadora.
-                    </p>
-                  </div>
-                )}
-
-                {/* Recuadro Guía Central (ROI / Zona de Inspección) */}
-                {cameraActive && (
-                  <>
-                    <div className="roi-overlay" ref={roiRef}>
-                      <div className="roi-corner roi-tl" />
-                      <div className="roi-corner roi-tr" />
-                      <div className="roi-corner roi-bl" />
-                      <div className="roi-corner roi-br" />
-                      <div className="roi-crosshair" />
-                      <span className="roi-label">ZONA DE INSPECCIÓN (ROI)</span>
-                    </div>
-
-                    {/* Etiqueta Dinámica Superpuesta */}
-                    <div className="live-telemetry-tag">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: esPapaSana ? '#10b981' : esDefecto ? '#ef4444' : '#f59e0b' }} />
-                        <strong style={{ color: '#fff' }}>
-                          {result ? result.clase_predicha : 'Encuadrando...'}
-                        </strong>
-                        {result && (
-                          <span style={{ color: 'var(--text-secondary)' }} className="font-mono">
-                            ({(result.confianza * 100).toFixed(1)}%)
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="font-mono" style={{ color: '#60a5fa' }}>
-                        {latencyMs ? `${latencyMs} ms (Suavizado)` : '-- ms'}
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {/* Texto Guía Fitosanitario */}
-              <p className="roi-instruction-text">
-                💡 Coloque el tubérculo sobre fondo claro llenando el recuadro ROI
-              </p>
-
-              {errorMsg && (
-                <div style={{ marginTop: '14px', color: '#f87171', fontSize: '13px', background: 'rgba(239,68,68,0.1)', padding: '10px 14px', borderRadius: '8px', border: '1px solid rgba(239,68,68,0.3)' }}>
-                  ⚠️ {errorMsg}
-                </div>
-              )}
-
-              {/* Botón de Control de Cámara */}
               {!cameraActive ? (
-                <button
-                  className="btn-primary"
-                  onClick={startCamera}
-                  disabled={!apiStatus.online}
-                >
-                  <span>▶</span>
-                  <span>Encender Cámara (5 FPS)</span>
-                </button>
+                <div className="camera-idle">
+                  <span className="camera-icon" aria-hidden="true">◉</span>
+                  <strong>Cámara desactivada</strong>
+                  <span>Inicia la cámara y captura un fotograma para inspeccionar todas las papas.</span>
+                  <button type="button" className="primary-button" disabled={!canDetect} onClick={startCamera}>
+                    Iniciar cámara
+                  </button>
+                </div>
+              ) : cameraPreviewUrl ? (
+                <>
+                  <div className="image-well camera-image-well">
+                    <ImageWithDetections
+                      src={cameraPreviewUrl}
+                      detections={detections}
+                      alt="Fotograma capturado con detecciones YOLO"
+                    />
+                  </div>
+                  <div className="camera-actions">
+                    <button type="button" className="secondary-button" onClick={() => {
+                      setCameraPreviewUrl(null);
+                      clearResults();
+                    }}>
+                      Volver a la cámara
+                    </button>
+                    <button type="button" className="secondary-button danger" onClick={stopCamera}>
+                      Detener cámara
+                    </button>
+                  </div>
+                </>
               ) : (
-                <button
-                  className="btn-primary btn-danger"
-                  onClick={stopCamera}
-                >
-                  <span>⏹</span>
-                  <span>Detener Cámara</span>
-                </button>
+                <>
+                  <div className="video-frame" style={{ aspectRatio: cameraAspectRatio }}>
+                    <video
+                      ref={videoRef}
+                      autoPlay
+                      muted
+                      playsInline
+                      onLoadedMetadata={(event) => {
+                        const { videoWidth, videoHeight } = event.currentTarget;
+                        if (videoWidth && videoHeight) setCameraAspectRatio(`${videoWidth} / ${videoHeight}`);
+                      }}
+                    />
+                    <span className="live-tag"><span className="status-dot" /> EN VIVO</span>
+                  </div>
+                  <div className="camera-actions">
+                    <button type="button" className="primary-button" disabled={!canDetect || isAnalyzing} onClick={captureFrame}>
+                      {isAnalyzing ? <><span className="spinner" /> Analizando fotograma...</> : 'Capturar y analizar'}
+                    </button>
+                    <button type="button" className="secondary-button danger" onClick={stopCamera}>
+                      Detener cámara
+                    </button>
+                  </div>
+                </>
               )}
             </>
           )}
+
+          {errorMessage && <p className="error-message" role="alert">{errorMessage}</p>}
         </section>
 
-        {/* Columna Derecha: Panel de Diagnóstico & Actuador PLC (Compartido) */}
-        <section className="panel-card">
-          <div className="panel-header">
-            <h2 className="panel-title">
-              ⚙️ Actuador PLC & Diagnóstico Fitosanitario
-            </h2>
-            <span className="brand-subtitle font-mono">
-              Umbral Conforme: ≥ 75%
-            </span>
+        <section className="panel results-panel">
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">RESULTADO DE INSPECCIÓN</p>
+              <h3>Estado de la línea</h3>
+            </div>
+            {latencyMs && <span className="latency">{latencyMs} ms</span>}
           </div>
 
-          {/* Tarjeta de Acción Mecánica según Rúbrica y Sec. 9.2.c */}
-          {result ? (
-            tieneBajaConfianza ? (
-              <div className="decision-card warning">
-                <div className="decision-icon">⚠️</div>
-                <div>
-                  <h3 className="decision-title">
-                    ⚠️ BAJA CONFIANZA (&lt;75%) — DERIVAR A REVISIÓN HUMANA
-                  </h3>
-                  <p className="decision-subtitle">
-                    Mitigación Sec. 9.2.c: Incertidumbre visual detectada ({(result.confianza * 100).toFixed(1)}%). Desvío automático a inspección manual secundaria.
-                  </p>
-                </div>
-              </div>
-            ) : esPapaSana ? (
-              <div className="decision-card healthy">
-                <div className="decision-icon">✅</div>
-                <div>
-                  <h3 className="decision-title">
-                    ✅ TUBÉRCULO SANO — CONTINÚA A CORTE
-                  </h3>
-                  <p className="decision-subtitle">
-                    Tubérculo conforme. Procede al lote de procesamiento industrial sin riesgo fitosanitario.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="decision-card defect">
-                <div className="decision-icon">🚨</div>
-                <div>
-                  <h3 className="decision-title">
-                    🚨 DEFECTO DETECTADO — ACCIONAR EYECTOR MECÁNICO
-                  </h3>
-                  <p className="decision-subtitle">
-                    Patología identificada: {result.clase_predicha}. Pulso PLC emitido hacia el eyector neumático.
-                  </p>
-                </div>
-              </div>
-            )
+          <div className="summary-grid" aria-label="Resumen de detecciones">
+            <SummaryCard label="Detectadas" value={counts.total} tone="total" />
+            <SummaryCard label="Sanas · pasa" value={counts.healthy} tone="healthy" />
+            <SummaryCard label="Separar" value={counts.separate} tone="separate" />
+            <SummaryCard label="Revisar" value={counts.review} tone="review" />
+          </div>
+
+          {!hasAnalysis ? (
+            <div className="empty-results">
+              <span aria-hidden="true">⌖</span>
+              <strong>Esperando análisis</strong>
+              <p>Carga una imagen o captura un fotograma para ver cajas y clasificación.</p>
+            </div>
+          ) : detections.length === 0 ? (
+            <div className="empty-results no-detections">
+              <span aria-hidden="true">✓</span>
+              <strong>No se detectaron papas</strong>
+              <p>Prueba con otra imagen o revisa que los tubérculos sean visibles.</p>
+            </div>
           ) : (
-            <div className="decision-card idle">
-              <div className="decision-icon">⏸️</div>
-              <div>
-                <h3 className="decision-title">EN ESPERA DE CAPTURA</h3>
-                <p className="decision-subtitle">
-                  Coloque una muestra en el área óptica o active la cámara en vivo para recibir el veredicto en tiempo real.
-                </p>
+            <div className="detection-list">
+              <div className="list-heading">
+                <span>CLASE</span><span>CONFIANZA</span><span>ACCIÓN</span>
               </div>
+              {detections.map((detection, index) => (
+                <div className="detection-row" key={`${detection.caja.join('-')}-${index}`}>
+                  <span className="detection-class">
+                    <i style={{ backgroundColor: ACTIONS[detection.accion].color }} />
+                    {detection.clase}
+                  </span>
+                  <span className="confidence-value">{(detection.confianza * 100).toFixed(1)}%</span>
+                  <span className={`action-chip ${detection.accion}`}>
+                    {ACTIONS[detection.accion].label}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
-
-          {/* Telemetría */}
-          <div className="telemetry-grid">
-            <div className="telemetry-card">
-              <div className="telemetry-label">Confianza</div>
-              <div
-                className="telemetry-value font-mono"
-                style={{
-                  color: result
-                    ? tieneBajaConfianza
-                      ? '#fbbf24'
-                      : esPapaSana
-                        ? '#34d399'
-                        : '#f87171'
-                    : '#fff',
-                }}
-              >
-                {result ? `${(result.confianza * 100).toFixed(2)}%` : '--'}
-              </div>
-            </div>
-
-            <div className="telemetry-card">
-              <div className="telemetry-label">Latencia E2E</div>
-              <div className="telemetry-value font-mono" style={{ color: '#60a5fa' }}>
-                {latencyMs ? `${latencyMs} ms` : '--'}
-              </div>
-            </div>
-
-            <div className="telemetry-card">
-              <div className="telemetry-label">Modelo Activo</div>
-              <div className="telemetry-value font-mono" style={{ fontSize: '13px', paddingTop: '4px' }}>
-                {result?.modelo_version || 'ResNet18:v1'}
-              </div>
-            </div>
-          </div>
-
-          {/* Desglose de Probabilidades por Clase */}
-          <div>
-            <h3 className="prob-section-title">
-              Distribución de Probabilidades por Clase {activeTab === 'camera' && cameraActive && '(Promedio 4 Frames)'}
-            </h3>
-
-            {result ? (
-              Object.entries(result.probabilidades || {}).map(([clase, prob]) => {
-                const isSelected = result.clase_predicha === clase;
-                const isClassHealthy = clase === 'Healthy Potatoes';
-                const percentage = (prob * 100).toFixed(2);
-
-                return (
-                  <div key={clase} className="prob-row">
-                    <div className="prob-meta">
-                      <span className="prob-label">
-                        <span
-                          style={{
-                            width: '8px',
-                            height: '8px',
-                            borderRadius: '50%',
-                            backgroundColor: isClassHealthy ? '#10b981' : '#ef4444',
-                          }}
-                        />
-                        {CLASS_DESCRIPTIONS[clase]?.name || clase}
-                        {isSelected && (
-                          <span
-                            style={{
-                              fontSize: '10px',
-                              background: 'rgba(255,255,255,0.1)',
-                              padding: '1px 6px',
-                              borderRadius: '4px',
-                              color: tieneBajaConfianza ? '#fbbf24' : '#60a5fa',
-                            }}
-                          >
-                            Predicho
-                          </span>
-                        )}
-                      </span>
-                      <span className="prob-percentage">{percentage}%</span>
-                    </div>
-
-                    <div className="prob-bar-track">
-                      <div
-                        className={`prob-bar-fill ${isSelected
-                            ? tieneBajaConfianza
-                              ? 'warning'
-                              : isClassHealthy
-                                ? 'healthy'
-                                : 'defect'
-                            : 'other'
-                          }`}
-                        style={{ width: `${percentage}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })
-            ) : (
-              <p style={{ color: 'var(--text-muted)', fontSize: '13px', fontStyle: 'italic', padding: '10px 0' }}>
-                Las probabilidades aparecerán aquí tras la inferencia...
-              </p>
-            )}
-          </div>
+          <p className="threshold-note">Revisión manual automática por debajo de 75% de confianza.</p>
         </section>
       </div>
+      <footer className="footer-note">HOT POTATO · YOLO11n + ResNet18 · INSPECCIÓN VISUAL</footer>
+    </main>
+  );
+}
+
+function SummaryCard({ label, value, tone }) {
+  return (
+    <div className={`summary-card ${tone}`}>
+      <span>{label}</span>
+      <strong>{value}</strong>
     </div>
   );
 }
